@@ -1,70 +1,85 @@
-import * as fs from 'fs';
-const name = fs.readdirSync('/input')[0];
-const buf = fs.readFileSync('/input/' + name);
-const len = buf.length;
-let cap = (len >> 2) + 16;
-let starts = new Int32Array(cap);
-let hashes = new Uint32Array(cap);
-let lines = 0;
-let start = 0;
-let h = 2166136261;
-for (let i = 0; i < len; i++) {
-  const b = buf[i];
-  if (b === 10) {
-    if (lines === cap) {
-      cap *= 2;
-      const ns = new Int32Array(cap); ns.set(starts); starts = ns;
-      const nh = new Uint32Array(cap); nh.set(hashes); hashes = nh;
+const fs = require('fs');
+const entryName = fs.readdirSync('/input')[0];
+const bytes = fs.readFileSync('/input/' + entryName);
+const total = bytes.length;
+let shortCapacity = 1024;
+while (shortCapacity < total * 0.125) shortCapacity *= 2;
+let shortTable = new Float64Array(shortCapacity);
+let shortMask = shortCapacity - 1;
+let shortStored = 0;
+let longCapacity = 1024;
+while (longCapacity < total / 64) longCapacity *= 2;
+let longHashFirst = new Uint32Array(longCapacity);
+let longHashSecond = new Uint32Array(longCapacity);
+let longLengths = new Int32Array(longCapacity);
+let longMask = longCapacity - 1;
+let longStored = 0;
+let outputStart = total;
+let currentEnd = total - 1;
+while (currentEnd >= 0) {
+  const currentStart = bytes.lastIndexOf(10, currentEnd - 1) + 1;
+  const currentLength = currentEnd - currentStart;
+  let firstSeen = false;
+  if (currentLength <= 6) {
+    let packedLine = currentLength + 1;
+    for (let i = currentStart; i < currentEnd; i++) packedLine = packedLine * 256 + bytes[i];
+    const packedHash = Math.imul((packedLine | 0) ^ Math.floor(packedLine / 4294967296), 2654435761);
+    let slot = (packedHash ^ (packedHash >>> 16)) & shortMask;
+    while (true) {
+      const existingLine = shortTable[slot];
+      if (existingLine === 0) { shortTable[slot] = packedLine; firstSeen = true; shortStored++; break; }
+      if (existingLine === packedLine) break;
+      slot = (slot + 1) & shortMask;
     }
-    starts[lines] = start;
-    let x = (h ^ (i - start)) >>> 0;
-    x ^= x >>> 16; x = Math.imul(x, 2246822519); x ^= x >>> 13;
-    hashes[lines] = x >>> 0;
-    lines++;
-    start = i + 1;
-    h = 2166136261;
-  } else {
-    h = Math.imul(h ^ b, 16777619);
-  }
-}
-let tcap = 16;
-while (tcap < lines * 2) tcap *= 2;
-const mask = tcap - 1;
-const table = new Int32Array(tcap).fill(-1);
-const thash = new Uint32Array(tcap);
-const kept = new Uint8Array(lines);
-for (let i = 0; i < lines; i++) {
-  const hash = hashes[i];
-  const s = starts[i];
-  const e = i + 1 < lines ? starts[i + 1] : len;
-  const llen = e - s;
-  let idx = hash & mask;
-  for (;;) {
-    const j = table[idx];
-    if (j === -1) { table[idx] = i; thash[idx] = hash; kept[i] = 1; break; }
-    if (thash[idx] === hash) {
-      const js = starts[j];
-      const je = j + 1 < lines ? starts[j + 1] : len;
-      if (je - js === llen) {
-        let same = true;
-        for (let k = 0; k < llen; k++) {
-          if (buf[js + k] !== buf[s + k]) { same = false; break; }
-        }
-        if (same) { table[idx] = i; kept[j] = 0; kept[i] = 1; break; }
+    if (shortStored > shortCapacity * 0.92) {
+      const previousTable = shortTable;
+      shortCapacity *= 2; shortMask = shortCapacity - 1;
+      shortTable = new Float64Array(shortCapacity);
+      for (let i = 0; i < previousTable.length; i++) {
+        const storedLine = previousTable[i];
+        if (storedLine === 0) continue;
+        const storedHash = Math.imul((storedLine | 0) ^ Math.floor(storedLine / 4294967296), 2654435761);
+        let j = (storedHash ^ (storedHash >>> 16)) & shortMask;
+        while (shortTable[j] !== 0) j = (j + 1) & shortMask;
+        shortTable[j] = storedLine;
       }
     }
-    idx = (idx + 1) & mask;
+  } else {
+    let firstHash = 2166136261;
+    let secondHash = 5381;
+    for (let i = currentStart; i < currentEnd; i++) {
+      const byteValue = bytes[i];
+      firstHash = Math.imul(firstHash ^ byteValue, 16777619);
+      secondHash = (Math.imul(secondHash, 33) ^ byteValue) | 0;
+    }
+    let slot = (firstHash ^ (firstHash >>> 13)) & longMask;
+    while (true) {
+      if (longLengths[slot] === 0) {
+        longHashFirst[slot] = firstHash; longHashSecond[slot] = secondHash;
+        longLengths[slot] = currentLength;
+        firstSeen = true; longStored++; break;
+      }
+      if (longLengths[slot] === currentLength && longHashFirst[slot] === (firstHash >>> 0) && longHashSecond[slot] === (secondHash >>> 0)) break;
+      slot = (slot + 1) & longMask;
+    }
+    if (longStored > longCapacity * 0.92) {
+      const previousFirst = longHashFirst, previousSecond = longHashSecond, previousLengths = longLengths;
+      longCapacity *= 2; longMask = longCapacity - 1;
+      longHashFirst = new Uint32Array(longCapacity); longHashSecond = new Uint32Array(longCapacity);
+      longLengths = new Int32Array(longCapacity);
+      for (let i = 0; i < previousLengths.length; i++) {
+        if (previousLengths[i] === 0) continue;
+        let j = ((previousFirst[i] | 0) ^ ((previousFirst[i] | 0) >>> 13)) & longMask;
+        while (longLengths[j] !== 0) j = (j + 1) & longMask;
+        longHashFirst[j] = previousFirst[i]; longHashSecond[j] = previousSecond[i];
+        longLengths[j] = previousLengths[i];
+      }
+    }
   }
+  if (firstSeen) {
+    outputStart -= currentLength + 1;
+    if (outputStart !== currentStart) bytes.copy(bytes, outputStart, currentStart, currentEnd + 1);
+  }
+  currentEnd = currentStart - 1;
 }
-let w = 0;
-let i = 0;
-while (i < lines) {
-  if (!kept[i]) { i++; continue; }
-  const s = starts[i];
-  let e = i + 1 < lines ? starts[i + 1] : len;
-  i++;
-  while (i < lines && kept[i]) { e = i + 1 < lines ? starts[i + 1] : len; i++; }
-  if (w !== s) buf.copy(buf, w, s, e);
-  w += e - s;
-}
-fs.writeFileSync('/output/' + name.slice(0, -2) + 'out', buf.subarray(0, w));
+fs.writeFileSync('/output/' + entryName.replace(/\.in$/, '.out'), bytes.subarray(outputStart));
